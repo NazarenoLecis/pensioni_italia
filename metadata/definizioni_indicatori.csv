@@ -105,3 +105,9 @@ decile_D8_reddito_pensionistico,territorio,Ottavo decile reddito pensionistico,e
 decile_D9_reddito_pensionistico,territorio,Nono decile reddito pensionistico,euro,Soglia del nono decile del reddito pensionistico lordo annuo per territorio.
 pensionati_per_classe_eta,distribuzione_eta,Pensionati per classe di eta,numero,Pensionati INPS per fascia di eta e sesso.
 reddito_pensionistico_medio_mensile_eta,distribuzione_eta,Reddito pensionistico medio per classe di eta,euro,Importo lordo medio mensile del reddito pensionistico per fascia di eta e sesso.
+montante_contributivo,calcolatore,Montante contributivo,euro,Accrediti contributivi rivalutati alla fine della carriera simulata.
+pensione_contributiva_annua_equivalente,calcolatore,Pensione annua contributiva equivalente,euro,Montante per coefficiente di trasformazione alla decorrenza.
+pensione_effettiva_annua_lorda,calcolatore,Pensione annua lorda alla decorrenza,euro,Importo lordo annuo alla decorrenza ricostruito nello scenario.
+differenza_annua_lorda,calcolatore,Differenza annua lorda,euro,Pensione effettiva meno pensione contributiva equivalente nello stesso anno di riferimento.
+valore_atteso_prestazioni_lorde,calcolatore,Valore atteso delle prestazioni lorde,euro,Somma delle prestazioni annue indicizzate ponderate per le probabilità di sopravvivenza.
+eta_pareggio,calcolatore,Età di pareggio,anni,Età stimata in cui le prestazioni cumulate raggiungono il montante dello scenario.
