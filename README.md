@@ -174,6 +174,16 @@ Le appendici dei Rapporti annuali sono file XLSX ufficiali e hanno un formato st
 - Tavole 3.7/3.9: prestazioni per gestione e ricostruzione delle categorie.
 - Tavole 3.15a/3.15b: pensioni di vecchiaia, anzianita/anticipate e prepensionamenti vigenti al 31 dicembre 2025 per anno di decorrenza, eta media alla decorrenza e importo lordo medio mensile. Questa misura non va letta come eta media di tutti i nuovi pensionamenti dell'anno.
 
+### Come leggere le fasce di importo
+
+Il [Casellario dei pensionati](https://servizi2.inps.it/servizi/osservatoristatistici/4) copre l’intero sistema. La tavola 6 conta le singole prestazioni, la tavola 7 somma le prestazioni di ciascuna persona e classifica il beneficiario una sola volta. Per il [2024](https://www.inps.it/it/it/inps-comunica/notizie/dettaglio-news-page.news.2025.10.prestazioni-pensionistiche-e-beneficiari-pubblicato-l-osservatorio.html) e il [2025](https://www.inps.it/it/it/inps-comunica/notizie/dettaglio-news-page.news.2026.10.osservatorio-su-prestazioni-pensionistiche-e-beneficiari-i-dati-2025.html) entrambe le distribuzioni hanno 11 classi, da meno di 500 a 5.000 euro e oltre. Solo la tavola 7 distingue uomini e donne.
+
+L’INPS sostituisce il [PDF del Casellario](https://servizi2.inps.it/servizi/osservatoristatistici/api/getAllegato/?idAllegato=1007) allo stesso indirizzo. Per riprodurre le due edizioni, il file [casellario_classi_2024_2025.csv](metadata/casellario_classi_2024_2025.csv) conserva i conteggi e gli importi annui in milioni. Il campo `da_euro` indica il limite inferiore incluso. L’ultima fascia ha limite superiore nullo. Per aggiornare la serie occorre aggiungere le righe della nuova edizione e i totali della tavola 1 in `CASELLARIO`. I conteggi per fascia e sesso devono tornare esattamente. Gli importi per classe sono arrotondati al milione e possono differire dal totale ufficiale, usato per gli indicatori nazionali.
+
+La tavola 3.4 delle appendici considera le persone che ricevono almeno una prestazione INPS (`pensionati_inps`). La classe da 3.000 euro in su resta indivisa. La distribuzione nazionale storica 2012–2016 del pacchetto 1988 rientra in `pensionati`. Per i trattamenti 2013–2017 del pacchetto 1650 i conteggi sono stime ricavate dagli importi, e le classi disponibili partono da 250 euro. La copertura differisce dal Casellario.
+
+Per il 2017–2019 i [conteggi regionali](metadata/pensionati_regioni_inps_2017_2019.csv) provengono dal [Rendiconto sociale INPS, tavola 0.2.1](https://www.inps.it/content/dam/inps-site/pdf/dati-analisi-bilanci/bilancio-sociale/3351KEY-tomo_a_rendiconto_sociale_2017-2021_e_relazione_fine_mandato.pdf#page=159). La somma delle 20 regioni viene confrontata con il totale dei residenti prima del calcolo dei rapporti sulla popolazione.
+
 ### Lordo, netto e simulazioni fiscali
 
 Le fonti INPS della dashboard espongono importi lordi. Il netto nelle distribuzioni dei pensionati e' una simulazione applicata al reddito pensionistico lordo medio della fascia, non un dato individuale osservato. La metodologia applica scaglioni IRPEF nazionali, detrazione per redditi da pensione e una stima media delle addizionali regionali e comunali; non sottrae contributi previdenziali, perche' sulle pensioni non sono dovuti, e non considera altri redditi, oneri deducibili o detraibili e carichi familiari.

@@ -15,7 +15,7 @@ from utils import check_required_columns, read_csv_optional, save_table, safe_to
 
 STATI_ANALISI_AMMESSI = {"da_implementare", "in_corso", "implementata", "sospesa"}
 PRIORITA_AMMESSE = {"alta", "media", "bassa"}
-STANDARD_IMPORT_BAND_LIMITS = (500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000)
+STANDARD_IMPORT_BAND_LIMITS = (500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000)
 
 
 def registered_outputs() -> set[str]:
@@ -82,13 +82,19 @@ def check_final_table(table_name: str, path: Path, expected_columns: list[str]) 
     if "valore" in table.columns:
         invalid_values = int(safe_to_numeric(table["valore"]).isna().sum())
         rows.append({"tabella": table_name, "controllo": "valore_numerico", "stato": "avviso" if invalid_values else "ok", "dettaglio": invalid_values})
+    if table_name == "tabella_flussi_pensionamento" and {"indicatore_id", "classe_eta", "valore"} <= set(table):
+        flows = table[table.indicatore_id == "pensioni_liquidate_per_classe_eta"]
+        counts = safe_to_numeric(flows.valore)
+        invalid = int(((counts % 1 != 0) | (counts < 0) | flows.classe_eta.str.lower().eq("totale")).sum())
+        rows.append({"tabella": table_name, "controllo": "conteggi_per_eta",
+                     "stato": "errore" if invalid else "ok", "dettaglio": invalid})
     if table_name == "tabella_distribuzione_pensionati":
         rows.extend(check_distribution_band_boundaries(table))
     return rows
 
 
 def check_distribution_band_boundaries(table: pd.DataFrame) -> list[dict[str, object]]:
-    """Segnala classi originali che attraversano i limiti standard usati dal frontend."""
+    """Verifica che ciascuna serie sia contigua e termini con una sola fascia aperta."""
     required = {"popolazione", "misura_distribuzione", "classe_importo", "classe_importo_min", "classe_importo_max"}
     if not required <= set(table.columns):
         return [{"tabella": "tabella_distribuzione_pensionati", "controllo": "fasce_standard", "stato": "avviso", "dettaglio": "colonne fascia mancanti"}]
@@ -102,6 +108,22 @@ def check_distribution_band_boundaries(table: pd.DataFrame) -> list[dict[str, ob
         if crossed:
             problematic.append(f"{row['popolazione']} | {row['misura_distribuzione']} | {row['classe_importo']} attraversa {', '.join(crossed)}")
 
+    keys = ["anno", "popolazione", "indicatore_id", "sesso"]
+    if set(keys) <= set(table.columns):
+        amounts = table[table.misura_distribuzione != "classe_eta"].copy()
+        amounts["low"] = safe_to_numeric(amounts.classe_importo_min)
+        amounts["high"] = safe_to_numeric(amounts.classe_importo_max)
+        for key, group in amounts.groupby(keys, dropna=False):
+            group = group.sort_values("low")
+            lower = group.low.tolist()
+            upper = group.high.tolist()
+            # Il dataset storico 1650 comincia da 250 euro.
+            historical = key[1] == "pensioni" and 2013 <= int(key[0]) <= 2017
+            if (group.low.isna().any() or lower[0] not in ([0, 250] if historical else [0])
+                    or not pd.isna(upper[-1]) or group.high.iloc[:-1].isna().any()
+                    or (group.high < group.low).any()
+                    or any(round((b - a) * 100) != 1 for a, b in zip(upper, lower[1:]))):
+                problematic.append(f"{key} classi mancanti, sovrapposte o prive di fascia finale aperta")
     detail = "; ".join(problematic[:8])
     if len(problematic) > 8:
         detail += f"; altri {len(problematic) - 8}"

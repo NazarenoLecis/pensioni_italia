@@ -16,7 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.append(str(SCRIPTS_DIR))
 
 from build_pension_indicators import FINAL_TABLE_SCHEMAS
-from config import FINAL_TABLE_PATHS, LOG_PATHS, RAW_DATA_DIR
+from config import FINAL_TABLE_PATHS, LOG_PATHS, METADATA_DIR, RAW_DATA_DIR
 from utils import prepare_directories, save_table
 
 APPENDICE_PENSIONI_URL = (
@@ -40,7 +40,6 @@ APPENDICI_BILANCIO = [
     (2024, "inps_appendice_xxiv", "https://www.inps.it/content/dam/inps-site/pdf/dati-analisi-bilanci/rapporti-annuali/xxiv-rapporto-annuale/2_Le_principali_voci_di_bilancio_2025.xlsx"),
     (2025, "inps_appendice_xxv", "https://www.inps.it/content/dam/inps-site/pdf/dati-analisi-bilanci/rapporti-annuali/xxv-rapporto-annuale/2_Le_principali_voci_di_bilancio_2026.xlsx"),
 ]
-CASELLARIO_2024_PDF_URL = "https://servizi2.inps.it/servizi/osservatoristatistici/api/getAllegato/?idAllegato=1007"
 INPS_SOCIAL_REPORT_2017_2021_URL = "https://www.inps.it/content/dam/inps-site/pdf/dati-analisi-bilanci/bilancio-sociale/3351KEY-tomo_a_rendiconto_sociale_2017-2021_e_relazione_fine_mandato.pdf"
 OECD_PUBLIC_PENSION_SPENDING_URL = "https://stat.link/files/e40274c1-en/92ur17.xlsx"
 GIAS_COMPONENT_REPORTS = [
@@ -315,7 +314,7 @@ def open_data_resource_url(name: str, preferred_format: str = "csv") -> str:
     raise ValueError(f"Open Data package {package_id} senza risorsa {preferred_format}")
 
 
-def read_open_csv(name: str) -> pd.DataFrame:
+def read_open_csv(name: str, *, as_text: bool = False) -> pd.DataFrame:
     url = open_data_resource_url(name, "csv")
     raw_path = RAW_DATA_DIR / "inps_open_data" / f"{name}_{Path(url).name}"
     data = request_bytes(url, raw_path)
@@ -323,10 +322,10 @@ def read_open_csv(name: str) -> pd.DataFrame:
     separator = ";" if first_line.count(";") > first_line.count(",") else ","
     for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
-            return pd.read_csv(BytesIO(data), sep=separator, encoding=encoding)
+            return pd.read_csv(BytesIO(data), sep=separator, encoding=encoding, dtype=str if as_text else None)
         except UnicodeDecodeError:
             continue
-    return pd.read_csv(BytesIO(data), sep=separator, encoding="utf-8", errors="replace")
+    return pd.read_csv(BytesIO(data), sep=separator, encoding="utf-8", encoding_errors="replace", dtype=str if as_text else None)
 
 
 def read_appendix() -> pd.ExcelFile:
@@ -370,23 +369,17 @@ def int_number(value: object) -> int | None:
 
 
 def class_bounds(label: object) -> tuple[float | None, float | None]:
-    text = str(label or "").lower().replace(" ", "")
-    if "finoa" in text:
-        upper = number(text.split("finoa", 1)[1])
-        return 0.0, upper
-    if "oltre" in text or "epi" in text:
-        digits = "".join(ch if ch.isdigit() or ch in ",." else " " for ch in text)
-        parts = [number(part) for part in digits.split() if number(part) is not None]
-        return (parts[0], None) if parts else (None, None)
-    if "-" in text:
-        left, right = text.split("-", 1)
-        return number(left), number(right)
-    values = [number(value) for value in re.findall(r"\d+(?:[,.]\d+)?", text)]
-    values = [value for value in values if value is not None]
-    if text.startswith("da") and len(values) >= 2:
-        return values[0], values[1]
-    if len(values) == 1:
-        return 0.0, values[0]
+    text = re.sub(r"\s+", "", str(label or "").lower())
+    # I file delle diverse edizioni usano sia 3000,00 sia 3.000,00.
+    parts = re.findall(r"\d+(?:\.\d{3})*(?:[,.]\d+)?", text)
+    if not parts:
+        return None, None
+    if "oltre" in text or "epi" in text or text.endswith("+"):
+        return number(parts[0]), None
+    if len(parts) == 2:
+        return number(parts[0]), number(parts[1])
+    if len(parts) == 1 and ("finoa" in text or text == parts[0]):
+        return 0.0, number(parts[0])
     return None, None
 
 
@@ -1440,44 +1433,80 @@ def build_from_appendix(
     log.append({"fonte": "inps_appendice_xxv", "tabella": "core_dashboard", "righe": len(rows) + len(management_rows) + len(territorial_rows) + len(distribution_rows), "stato": "ok"})
 
 
-def build_pdf_pension_distribution(distribution_rows: list[dict[str, object]], log: list[dict[str, object]]) -> None:
-    path = RAW_DATA_DIR / "inps_casellario" / "casellario_2024.pdf"
-    request_bytes(CASELLARIO_2024_PDF_URL, path)
-    try:
-        import fitz
-    except ImportError:
-        log.append({"fonte": "inps_casellario_2024", "tabella": "tabella_distribuzione_pensionati", "righe": 0, "stato": "pymupdf_non_installato"})
-        return
+# Tavola 1 del Casellario. L'INPS aggiorna lo stesso allegato a ogni edizione.
+# Importi in milioni di euro, arrotondati separatamente per ciascuna classe.
+CASELLARIO = {
+    # anno: pensioni, pensionati maschi, pensionate, reddito totale
+    2024: (23_015_011, 7_918_215, 8_387_665, 364_132),
+    2025: (23_181_898, 7_976_924, 8_428_149, 372_450),
+}
 
-    doc = fitz.open(path)
-    table_rows: list[list[object]] = []
-    for page_index in range(doc.page_count):
-        page = doc.load_page(page_index)
-        for table in page.find_tables().tables:
-            extracted = table.extract()
-            if extracted and extracted[0] and "CLASSE DI" in str(extracted[0][0]) and "% sui" in " ".join(str(x) for x in extracted[0]):
-                table_rows = extracted[1:]
-                break
-        if table_rows:
-            break
-    for row in table_rows:
-        if not row or str(row[0]).strip().lower() == "totale":
-            continue
-        label = clean_label(row[0])
-        if label.startswith("5.000"):
-            label = "5.000,00 e più"
-        min_value, max_value = class_bounds(label)
-        count = number(row[1] if len(row) > 1 else None)
-        amount = number(row[3] if len(row) > 3 else None)
-        if count is not None:
-            distribution_rows.append(distribution(2024, "pensioni", "importo_pensione_mensile", label, min_value, max_value, "Totale", "Italia", "pensioni_per_classe_importo", count, "numero", "inps_casellario_2024", "Singole prestazioni pensionistiche per classe di importo mensile; report Casellario 2024, Tavola 6."))
-        if amount is not None:
-            distribution_rows.append(distribution(2024, "pensioni", "importo_pensione_mensile", label, min_value, max_value, "Totale", "Italia", "spesa_per_classe_importo", amount * 1_000_000, "euro", "inps_casellario_2024", "Importo complessivo annuo della classe; report Casellario 2024, fonte in milioni."))
-            if count:
-                annual_amount = amount * 1_000_000
-                common = (2024, "pensioni", "importo_pensione_mensile", label, min_value, max_value, "Totale", "Italia")
-                distribution_rows.append(distribution(*common, "importo_medio_pensione_mensile_classe", annual_amount / count / 12, "euro", "elaborazione_repo", "Importo annuo della classe diviso per numero di prestazioni e per 12 mesi."))
-    log.append({"fonte": "inps_casellario_2024", "tabella": "tabella_distribuzione_pensionati", "righe": len(table_rows), "stato": "ok" if table_rows else "tabella_non_trovata"})
+
+def build_casellario(
+    annual_rows: list[dict[str, object]],
+    distribution_rows: list[dict[str, object]],
+    log: list[dict[str, object]],
+) -> None:
+    """Usa le tavole 1, 6 e 7 per lo stesso anno e l'intero sistema pensionistico."""
+    data = pd.read_csv(METADATA_DIR / "casellario_classi_2024_2025.csv")
+    if set(data.anno) != set(CASELLARIO) or data.isna().any().any():
+        raise ValueError("Anni o celle mancanti nel Casellario")
+    for year, (pensions, men, women, millions) in CASELLARIO.items():
+        bands = data[data.anno == year].sort_values("da_euro")
+        if (bands.da_euro.tolist() != list(range(0, 5001, 500))
+                or bands.pensioni.sum() != pensions
+                or bands.pensionati_m.sum() != men or bands.pensionati_f.sum() != women
+                or (bands.pensionati_m + bands.pensionati_f != bands.pensionati).any()
+                or (bands.reddito_m_mln + bands.reddito_f_mln - bands.reddito_mln).abs().max() > 1
+                or abs(bands.reddito_mln.sum() - millions) > 1
+                or abs(bands.spesa_mln.sum() - millions) > 1):
+            raise ValueError(f"Classi o totali incoerenti nel Casellario {year}")
+
+        source = f"inps_casellario_{year}"
+        area = "Italia - complessivi"
+        # Il Casellario aggiorna i totali provvisori. Le appendici restano la
+        # fonte del sottoinsieme dei titolari di almeno una prestazione INPS.
+        measures = [
+            ("pensioni_vigenti", "stock_amministrativo", pensions, "numero"),
+            ("pensionati", "persone", men + women, "numero"),
+            ("reddito_pensionistico_totale", "reddito_pensionistico", millions * 1_000_000, "euro"),
+            ("reddito_pensionistico_medio_mensile", "reddito_pensionistico", millions * 1_000_000 / (men + women) / 12, "euro"),
+            ("trattamenti_per_pensionato", "derivato", pensions / (men + women), "rapporto"),
+        ]
+        updated = {m[0] for m in measures}
+        annual_rows[:] = [r for r in annual_rows if not (
+            r["anno"] == year and r["area"] == area and r["indicatore_id"] in updated
+        )]
+        for indicator, family, value, unit in measures:
+            add_annual(annual_rows, year, indicator, family, source, value, unit, area,
+                       f"Casellario al 31 dicembre {year}, tavola 1. Equivalente mensile su 12 mesi.")
+
+        before = len(distribution_rows)
+        for band in bands.itertuples(index=False):
+            low = band.da_euro
+            high = low + 499.99 if low < 5000 else None
+            label = f"{low},00-{low+499},99" if high is not None else f"{low},00 e oltre"
+            common = (year, "pensioni", "importo_pensione_mensile", label, low, high, "Totale", "Italia")
+            note = f"Casellario {year}, tavola 6. Singole prestazioni, importi annui arrotondati al milione."
+            amount = band.spesa_mln * 1_000_000
+            distribution_rows.append(distribution(*common, "pensioni_per_classe_importo", band.pensioni, "numero", source, note))
+            distribution_rows.append(distribution(*common, "spesa_per_classe_importo", amount, "euro", source, note))
+            distribution_rows.append(distribution(*common, "importo_medio_pensione_mensile_classe",
+                                                   amount / band.pensioni / 12, "euro", "elaborazione_repo", note))
+            for sex, count, income in [
+                ("Totale", band.pensionati, band.reddito_mln),
+                ("Maschi", band.pensionati_m, band.reddito_m_mln),
+                ("Femmine", band.pensionati_f, band.reddito_f_mln),
+            ]:
+                common = (year, "pensionati", "reddito_pensionistico_mensile_complessivo", label, low, high, sex, "Italia")
+                note = f"Casellario {year}, tavola 7. Persone, redditi annui arrotondati al milione."
+                amount = income * 1_000_000
+                distribution_rows.append(distribution(*common, "pensionati_per_classe_reddito_pensionistico", count, "numero", source, note))
+                distribution_rows.append(distribution(*common, "reddito_pensionistico_totale", amount, "euro", source, note))
+                distribution_rows.append(distribution(*common, "reddito_pensionistico_medio_mensile_classe",
+                                                       amount / count / 12, "euro", "elaborazione_repo", note))
+        log.append({"fonte": source, "tabella": "tabella_distribuzione_pensionati",
+                    "righe": len(distribution_rows) - before, "stato": "ok"})
 
 
 def build_historical_distribution_from_open_data(distribution_rows: list[dict[str, object]], log: list[dict[str, object]]) -> None:
@@ -1490,7 +1519,7 @@ def build_historical_distribution_from_open_data(distribution_rows: list[dict[st
         distribution_rows.append(
             distribution(
                 int(year),
-                "pensionati_inps",
+                "pensionati",
                 "reddito_pensionistico_mensile_complessivo",
                 label,
                 min_value,
@@ -1563,33 +1592,28 @@ def build_region_history(territorial_rows: list[dict[str, object]], log: list[di
 
 
 def build_region_bridge_2017_2019(territorial_rows: list[dict[str, object]], log: list[dict[str, object]]) -> None:
-    """Colma i pensionati regionali 2017-2019 dalla tavola 0.2.1 INPS."""
-    try:
-        import fitz
-    except ImportError:
-        return
-    path = RAW_DATA_DIR / "inps_sociale" / "rendiconto_sociale_2017_2021.pdf"
-    document = fitz.open(stream=request_bytes(INPS_SOCIAL_REPORT_2017_2021_URL, path), filetype="pdf")
-    pages = [
-        page.get_text()
-        for page in document
-        if "Abruzzo" in page.get_text() and "Veneto" in page.get_text() and "ITALIA" in page.get_text() and "Tavola 0.2.1" in page.get_text()
-    ]
-    document.close()
-    regions = ["Abruzzo", "Basilicata", "Calabria", "Campania", "Emilia Romagna", "Friuli Venezia Giulia", "Lazio", "Liguria", "Lombardia", "Marche", "Molise", "Piemonte", "Puglia", "Sardegna", "Sicilia", "Toscana", "Trentino Alto Adige", "Umbria", "Valle d'Aosta", "Veneto"]
+    """Tavola 0.2.1, residenti in Italia. Controlla tutti i totali prima dei rapporti."""
+    frame = pd.read_csv(METADATA_DIR / "pensionati_regioni_inps_2017_2019.csv")
+    frame["regione"] = frame["regione"].map(region_name_for_eurostat)
+    if set(frame.regione) != set(REGION_NUTS2) or frame.regione.duplicated().any():
+        raise ValueError("Regioni mancanti o duplicate nella tavola 0.2.1")
     added = 0
-    for page_text, years in zip(pages[-2:], [(2017, 2018), (2019, 2020)]):
-        values = [int(value.replace(".", "")) for value in re.findall(r"\b\d{1,3}\.\d{3}\b", page_text)]
-        values = values[: len(regions) * 6]
-        if len(values) != len(regions) * 6:
+    for year, total in [(2017, 15_106_150), (2018, 15_063_379), (2019, 15_104_135)]:
+        counts = frame.set_index("regione")[str(year)]
+        if counts.sum() != total or counts.isna().any() or (counts <= 0).any():
+            raise ValueError(f"Conteggi regionali incoerenti nel Rendiconto sociale {year}")
+        # Preferire il Casellario se l'API estende la copertura all'intero anno.
+        available = {region_name_for_eurostat(r["nome_territorio"]) for r in territorial_rows
+                     if r["anno"] == year and r["indicatore_id"] == "pensionati" and r["livello_territoriale"] == "regione"}
+        if available == set(REGION_NUTS2):
             continue
-        for index, region in enumerate(regions):
-            row = values[index * 6:(index + 1) * 6]
-            for year, value in [(years[0], row[2]), (years[1], row[5])]:
-                if year <= 2019:
-                    territorial_rows.append(territorial(year, "regione", region, "pensionati", value, "numero", "inps_rendiconto_sociale", "Pensionati per regione al 31 dicembre; Rendiconto sociale INPS 2017-2021, tavola 0.2.1."))
-                    added += 1
-    log.append({"fonte": "inps_rendiconto_sociale", "tabella": "tabella_territoriale", "righe": added, "stato": "ok" if added else "tabella_non_trovata"})
+        if available:
+            raise ValueError(f"Copertura regionale parziale per {year}")
+        for region, count in counts.items():
+            territorial_rows.append(territorial(year, "regione", region, "pensionati", count, "numero",
+                                                "inps_rendiconto_sociale", "Pensionati INPS residenti al 31 dicembre, Rendiconto sociale 2017-2021, tavola 0.2.1."))
+            added += 1
+    log.append({"fonte": "inps_rendiconto_sociale", "tabella": "tabella_territoriale", "righe": added, "stato": "ok"})
 
 
 def build_eurostat_data(
@@ -1631,7 +1655,7 @@ def build_eurostat_data(
         region_gdp = sum(gdp.get((code, year), 0) for code in codes) * 1_000_000
         spending = index.get((year, region, "spesa_pensionistica_regionale", category))
         if region_population:
-            note = "Pensionati INPS divisi per popolazione residente Eurostat al 1 gennaio dello stesso anno."
+            note = "Pensionati residenti divisi per popolazione residente Eurostat al 1 gennaio dello stesso anno."
             if category != "totale":
                 note = "Prestazioni pensionistiche della categoria divise per popolazione residente Eurostat al 1 gennaio dello stesso anno."
             territorial_rows.append(territorial(year, "regione", region, "pensionati_percentuale_popolazione", value / region_population * 100, "percentuale", "inps_eurostat", note, category))
@@ -1702,7 +1726,7 @@ def build_pension_income_gdp_ratio(
                 "valore": income / (gdp_million * 1_000_000) * 100,
                 "unita": "percentuale_pil",
                 "note": (
-                    "Reddito pensionistico lordo complessivo della Tavola 3.1 diviso per PIL nominale Eurostat nama_10_gdp."
+                    "Reddito pensionistico lordo complessivo del sistema diviso per PIL nominale Eurostat nama_10_gdp."
                     if is_total else
                     "Reddito pensionistico lordo del sottoinsieme pensionati INPS della Tavola 3.1 diviso per PIL nominale Eurostat nama_10_gdp."
                 ),
@@ -1779,6 +1803,7 @@ def build_workers_and_pensioners(
         workers = value_thousands * 1_000
         pensioners = annual_index.get((year, "pensionati", "Italia - complessivi"))
         contributions = annual_index.get((year, "entrate_contributive_inps", "Italia"))
+        inps_pensioners = annual_index.get((year, "pensionati", "Italia - INPS"))
         spending = annual_index.get((year, "reddito_pensionistico_totale", "Italia - INPS"))
         common = {"anno": year, "area": "Italia", "classe_eta": "15-64", "sesso": "Totale", "scenario": "osservato"}
         demography_rows.append({**common, "indicatore_id": "occupati", "fonte_id": "eurostat_lfs", "valore": workers, "unita": "numero", "note": "Occupati 15-64 anni secondo EU-LFS. E' un perimetro demografico, non il numero di contribuenti INPS unici."})
@@ -1786,8 +1811,8 @@ def build_workers_and_pensioners(
             demography_rows.append({**common, "indicatore_id": "occupati_per_pensionato", "fonte_id": "eurostat_inps", "valore": workers / pensioners, "unita": "rapporto", "note": "Occupati 15-64 Eurostat divisi per pensionati complessivi INPS."})
             if contributions:
                 demography_rows.append({**common, "indicatore_id": "contributi_inps_per_pensionato", "fonte_id": "inps_rendiconti", "valore": contributions / pensioners, "unita": "euro", "note": "Entrate contributive INPS divise per pensionati; misura finanziaria, non contributo medio individuale."})
-            if spending:
-                demography_rows.append({**common, "indicatore_id": "spesa_lorda_per_pensionato", "fonte_id": "inps_rapporti_annuali", "valore": spending / pensioners, "unita": "euro", "note": "Reddito pensionistico lordo INPS diviso per pensionati INPS."})
+            if spending and inps_pensioners:
+                demography_rows.append({**common, "indicatore_id": "spesa_lorda_per_pensionato", "fonte_id": "inps_rapporti_annuali", "valore": spending / inps_pensioners, "unita": "euro", "note": "Reddito pensionistico lordo INPS diviso per pensionati INPS."})
             if contributions and spending:
                 demography_rows.append({**common, "indicatore_id": "rapporto_contributi_reddito_pensionistico_inps", "fonte_id": "elaborazione_repo", "valore": contributions / spending * 100, "unita": "percentuale", "note": "Entrate contributive complessive INPS in rapporto al reddito pensionistico lordo delle persone che ricevono almeno una prestazione INPS. Confronto aggregato, non saldo previdenziale."})
     for year, insured in sorted(insured_workers_from_reports().items()):
@@ -1914,7 +1939,8 @@ def build_liquidation_age_distribution_from_open_data(flow_rows: list[dict[str, 
     ]
     added = 0
     for dataset_name, source_id in datasets:
-        table = read_open_csv(dataset_name)
+        # Nel CSV 1189 il punto separa le migliaia. Evitare la conversione automatica in float.
+        table = read_open_csv(dataset_name, as_text=True)
         year_column = find_column(table, "anno", "decorrenza")
         sex_column = find_column(table, "sesso")
         age_column = find_column(table, "classe", "eta")
@@ -1928,8 +1954,11 @@ def build_liquidation_age_distribution_from_open_data(flow_rows: list[dict[str, 
             count = number(record.get(count_column))
             age_class = clean_label(record.get(age_column))
             sex = clean_label(record.get(sex_column))
-            if decorrenza is None or count is None or sex.lower() == "totale" or age_class.lower().startswith("non ripart"):
+            if (decorrenza is None or count is None or sex not in {"Maschi", "Femmine"}
+                    or age_class.lower().startswith(("totale", "non ripart"))):
                 continue
+            if count < 0 or not count.is_integer():
+                raise ValueError(f"Numero di pensioni non intero in {source_id}: {count}")
             key = (decorrenza, sex, age_class)
             grouped[key] = grouped.get(key, 0.0) + count
         for (decorrenza, sex, age_class), count in sorted(grouped.items()):
@@ -2086,13 +2115,14 @@ def interpolate_management_gap(management_rows: list[dict[str, object]], log: li
     added = 0
     groups = sorted({group for _, group in counts})
     for group in groups:
-        start_count = counts.get((2017, group))
+        start_year = max((y for y in range(2017, 2022) if (y, group) in counts), default=2017)
+        start_count = counts.get((start_year, group))
         end_count = counts.get((2022, group))
         if start_count is not None and end_count is not None:
-            for year in range(2018, 2022):
+            for year in range(start_year + 1, 2022):
                 if counts.get((year, group)) is not None:
                     continue
-                share = (year - 2017) / 5
+                share = (year - start_year) / (2022 - start_year)
                 value = start_count + (end_count - start_count) * share
                 management_rows.append(
                     {
@@ -2104,7 +2134,7 @@ def interpolate_management_gap(management_rows: list[dict[str, object]], log: li
                         "fonte_id": "elaborazione_repo",
                         "valore": value,
                         "unita": "numero",
-                        "note": "Interpolazione lineare tra l'ultimo dato Open Data 2017 e la prima appendice omogenea 2022; usata solo per evitare il buco 2018-2021 nella vista aggregata per categoria.",
+                        "note": f"Interpolazione lineare tra il dato osservato del {start_year} e quello del 2022 per la stessa categoria.",
                     }
                 )
                 added += 1
@@ -2145,8 +2175,8 @@ def build_dashboard_core_data(log_path: str | Path = LOG_PATHS["dashboard_core"]
     build_state_transfers(annual_rows, transfer_rows, log_rows)
     build_state_transfer_components(transfer_rows, log_rows)
     build_region_history(territorial_rows, log_rows)
-    build_region_bridge_2017_2019(territorial_rows, log_rows)
     build_current_regions_from_api(territorial_rows, log_rows)
+    build_region_bridge_2017_2019(territorial_rows, log_rows)
     build_eurostat_data(territorial_rows, comparison_rows, log_rows)
     build_eurostat_replacement_rates(comparison_rows, log_rows)
     build_oecd_pension_spending(comparison_rows, log_rows)
@@ -2154,10 +2184,10 @@ def build_dashboard_core_data(log_path: str | Path = LOG_PATHS["dashboard_core"]
     build_from_historical_appendices(annual_rows, management_rows, profession_rows, distribution_rows, log_rows)
     build_from_appendix(annual_rows, management_rows, territorial_rows, distribution_rows, profession_rows, log_rows)
     interpolate_management_gap(management_rows, log_rows)
+    build_casellario(annual_rows, distribution_rows, log_rows)
     build_pension_income_gdp_ratio(annual_rows, comparison_rows, log_rows)
     build_workers_and_pensioners(annual_rows, demography_rows, log_rows)
     build_historical_distribution_from_open_data(distribution_rows, log_rows)
-    build_pdf_pension_distribution(distribution_rows, log_rows)
     build_retirement_age_from_appendix(flow_rows, log_rows)
     build_liquidation_age_distribution_from_open_data(flow_rows, log_rows)
 
