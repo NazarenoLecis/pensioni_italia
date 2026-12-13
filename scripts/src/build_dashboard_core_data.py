@@ -425,6 +425,9 @@ def estimated_net_pension_income(annual_gross_income: float, year: int) -> float
     if gross_tax is None or detraction is None:
         return None
     net_tax = max(gross_tax - detraction, 0.0)
+    # Quadro RV. Le addizionali si applicano solo quando resta IRPEF da versare.
+    if net_tax == 0:
+        return annual_gross_income
     local_additional_tax = annual_gross_income * LOCAL_ADDITIONAL_IRPEF_RATE_ESTIMATE.get(year, 0.021)
     return max(annual_gross_income - net_tax - local_additional_tax, 0.0)
 
@@ -448,7 +451,7 @@ def append_estimated_net_distribution(
     net_total = annual_net_average * count
     net_note = (
         f"{base_note} Simulazione applicando scaglioni IRPEF nazionali, detrazione per redditi da pensione "
-        f"e addizionali regionali/comunali medie stimate al lordo medio annuo della classe nell'anno {year}. "
+        f"e addizionali locali stimate solo con IRPEF netta positiva sul lordo medio della classe, anno {year}. "
         "Non sottrae contributi previdenziali, che sulle pensioni non sono dovuti; non include altri redditi, "
         "oneri deducibili o detraibili e carichi familiari."
     )

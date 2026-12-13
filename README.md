@@ -186,6 +186,8 @@ Per il 2017–2019 i [conteggi regionali](metadata/pensionati_regioni_inps_2017_
 
 ### Lordo, netto e simulazioni fiscali
 
+Le [istruzioni del quadro RV dell’Agenzia delle Entrate](https://infoprecompilata.agenziaentrate.gov.it/portale/web/guest/quadro-rn-quadro-rv) subordinano le addizionali alla presenza di IRPEF dovuta dopo le detrazioni. Se l’IRPEF netta è zero, la simulazione lascia invariato il lordo. In caso di imposta positiva il modello applica un’aliquota locale ipotetica del 2% nel 2023 e del 2,1% nel 2024–2025. Le aliquote e le esenzioni effettive variano tra territori.
+
 Le fonti INPS della dashboard espongono importi lordi. Il netto nelle distribuzioni dei pensionati e' una simulazione applicata al reddito pensionistico lordo medio della fascia, non un dato individuale osservato. La metodologia applica scaglioni IRPEF nazionali, detrazione per redditi da pensione e una stima media delle addizionali regionali e comunali; non sottrae contributi previdenziali, perche' sulle pensioni non sono dovuti, e non considera altri redditi, oneri deducibili o detraibili e carichi familiari.
 
 Quando una tavola fornisce importi annui o complessivi annui e la dashboard mostra un valore mensile, il calcolo usato e' `importo annuo / 12`. La misura e' utile per confrontare intensita' e territori, ma non coincide necessariamente con la rata pagata al pensionato, che puo' seguire 13 mensilita' o includere conguagli.

@@ -20,6 +20,14 @@ class DashboardDataTest(unittest.TestCase):
         self.assertEqual(core.class_bounds("Fino a 499,99"), (0, 499.99))
         self.assertEqual(core.class_bounds("Totale"), (None, None))
 
+    def test_additional_tax_only_when_net_irpef_is_positive(self):
+        for year in (2023, 2024, 2025):
+            for gross in (3756, 8500):
+                self.assertEqual(core.estimated_net_pension_income(gross, year), gross)
+        # 12.000 lordi, 2.760 di IRPEF lorda, detrazione e addizionali stimate.
+        expected = 12_000 - 2_760 + (700 + 1255 * 16_000 / 19_500) - 252
+        self.assertAlmostEqual(core.estimated_net_pension_income(12_000, 2025), expected)
+
     def test_tables_6_and_7(self):
         annual = [{"anno": 2025, "area": "Italia - complessivi", "indicatore_id": "pensionati", "valore": 1},
                   {"anno": 2025, "area": "Italia - INPS", "indicatore_id": "pensionati", "valore": 15_794_919}]
